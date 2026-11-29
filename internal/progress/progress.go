@@ -43,56 +43,57 @@ func Render(downloaded, total int64, elapsed time.Duration) string {
 		downloaded = 0
 	}
 
-	var speed float64
+	// 1. Speed: KiB/s below 1 MiB/s, MiB/s above.
+	var bytesPerSecond float64
 	if elapsed > 0 {
-		speed = float64(downloaded) / elapsed.Seconds()
+		bytesPerSecond = float64(downloaded) / elapsed.Seconds()
 	}
-	speedText := formatSpeed(speed)
+	var speed string
+	if bytesPerSecond < mib {
+		speed = fmt.Sprintf("%.2f KiB/s", bytesPerSecond/kib)
+	} else {
+		speed = fmt.Sprintf("%.2f MiB/s", bytesPerSecond/mib)
+	}
 
+	// 2. Unknown total size: only the downloaded size and the speed.
 	if total <= 0 {
-		size, unit := scale(downloaded, downloaded)
-		return fmt.Sprintf(" %.2f %s %s", size, unit, speedText)
+		if downloaded < mib {
+			return fmt.Sprintf(" %.2f KiB %s", float64(downloaded)/kib, speed)
+		}
+		return fmt.Sprintf(" %.2f MiB %s", float64(downloaded)/mib, speed)
 	}
-
 	if downloaded > total {
 		downloaded = total
 	}
+
+	// 3. Sizes: KiB when the file is below 1 MiB, MiB above.
+	unit := "KiB"
+	unitBytes := float64(kib)
+	if total >= mib {
+		unit = "MiB"
+		unitBytes = mib
+	}
+	downloadedSize := float64(downloaded) / unitBytes
+	totalSize := float64(total) / unitBytes
+
+	// 4. Percentage and bar.
 	percentage := float64(downloaded) / float64(total) * 100
 	filled := int(percentage / 100 * barWidth)
 	bar := strings.Repeat("=", filled) + strings.Repeat(" ", barWidth-filled)
 
+	// 5. Remaining time: "--" while the speed is unknown.
 	eta := "--"
-	if speed > 0 {
-		eta = formatETA(float64(total-downloaded) / speed)
+	if bytesPerSecond > 0 {
+		secondsLeft := int64(float64(total-downloaded) / bytesPerSecond)
+		minutes := secondsLeft / 60
+		seconds := secondsLeft % 60
+		if minutes == 0 {
+			eta = fmt.Sprintf("%ds", seconds)
+		} else {
+			eta = fmt.Sprintf("%dm %ds", minutes, seconds)
+		}
 	}
 
-	done, unit := scale(downloaded, total)
-	size, _ := scale(total, total)
 	return fmt.Sprintf(" %.2f %s / %.2f %s [%s] %.2f%% %s %s",
-		done, unit, size, unit, bar, percentage, speedText, eta)
-}
-
-// scale converts n to KiB or MiB, choosing the unit from ref.
-func scale(n, ref int64) (float64, string) {
-	if ref < mib {
-		return float64(n) / kib, "KiB"
-	}
-	return float64(n) / mib, "MiB"
-}
-
-// formatSpeed shows speeds below 1 MiB/s in KiB/s and faster ones in MiB/s.
-func formatSpeed(bytesPerSec float64) string {
-	if bytesPerSec < mib {
-		return fmt.Sprintf("%.2f KiB/s", bytesPerSec/kib)
-	}
-	return fmt.Sprintf("%.2f MiB/s", bytesPerSec/mib)
-}
-
-// formatETA shows the remaining time as "5s" or "1m 5s".
-func formatETA(seconds float64) string {
-	s := int64(seconds)
-	if s < 60 {
-		return fmt.Sprintf("%ds", s)
-	}
-	return fmt.Sprintf("%dm %ds", s/60, s%60)
+		downloadedSize, unit, totalSize, unit, bar, percentage, speed, eta)
 }
