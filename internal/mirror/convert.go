@@ -26,90 +26,103 @@ import (
 // Returns:
 //   - An error if a file cannot be read or written, nil otherwise.
 func RewriteAll(hostDir string) error {
-	host := filepath.Base(hostDir)
-	attrLinkPattern := regexp.MustCompile(`(?i)(\s(?:href|src)\s*=\s*)(["'])([^"']*)(["'])`)
-	unquotedAttrPattern := regexp.MustCompile(`(?i)(\s(?:href|src)\s*=\s*)()([^\s"'>]+)()`)
-	cssURLPattern := regexp.MustCompile(`(?i)(url\(\s*)(["']?)([^"')\s]+)(["']?)(\s*\))`)
+	// Each pattern has four parts: the text before the link, the opening
+	// quote, the link and the closing quote. Only the link is changed.
+	linkPatterns := []*regexp.Regexp{
+		// href="..." and src='...'
+		regexp.MustCompile(`(?i)(\s(?:href|src)\s*=\s*)(["'])([^"']*)(["'])`),
+		// href=... without quotes
+		regexp.MustCompile(`(?i)(\s(?:href|src)\s*=\s*)()([^\s"'>]+)()`),
+		// url(...) in CSS, with or without quotes
+		regexp.MustCompile(`(?i)(url\(\s*)(["']?)([^"')\s]+)(["']?\s*\))`),
+	}
 
-	return filepath.Walk(hostDir, func(filePath string, info os.FileInfo, err error) error {
+	return filepath.Walk(hostDir, func(file string, info os.FileInfo, err error) error {
 		if err != nil {
 			return err
 		}
 		if info.IsDir() {
 			return nil
 		}
-		switch strings.ToLower(filepath.Ext(filePath)) {
-		case ".html", ".htm", ".css":
-		default:
+		// Only pages and style sheets contain links.
+		ext := strings.ToLower(filepath.Ext(file))
+		if ext != ".html" && ext != ".htm" && ext != ".css" {
 			return nil
 		}
-		data, err := os.ReadFile(filePath)
-		if err != nil {
-			return err
-		}
-
-		original := string(data)
-		rewrite := func(link string) string {
-			return localLink(link, hostDir, host, filePath)
-		}
-		text := replaceLinks(attrLinkPattern, original, rewrite)
-		text = replaceLinks(unquotedAttrPattern, text, rewrite)
-		text = replaceLinks(cssURLPattern, text, rewrite)
-
-		if text == original {
-			return nil
-		}
-		return os.WriteFile(filePath, []byte(text), info.Mode())
+		return rewriteLinksInFile(hostDir, file, info.Mode(), linkPatterns)
 	})
 }
 
-// replaceLinks rewrites group 3 (the link) of every match of re, keeping the
-// surrounding groups such as quotes and attribute names as they were.
-func replaceLinks(re *regexp.Regexp, text string, rewrite func(string) string) string {
-	return re.ReplaceAllStringFunc(text, func(match string) string {
-		groups := re.FindStringSubmatch(match)
-		groups[3] = rewrite(groups[3])
-		return strings.Join(groups[1:], "")
+// rewriteLinksInFile changes every link in file to its local version and
+// saves the file, if anything changed.
+func rewriteLinksInFile(hostDir, file string, mode os.FileMode, linkPatterns []*regexp.Regexp) error {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+
+	before := string(data)
+	after := before
+	for _, pattern := range linkPatterns {
+		after = replaceLinks(after, pattern, hostDir, file)
+	}
+
+	if after == before {
+		return nil
+	}
+	return os.WriteFile(file, []byte(after), mode)
+}
+
+// replaceLinks finds every link that matches pattern in text and changes it
+// to its local version, keeping the text around the link as it was.
+func replaceLinks(text string, pattern *regexp.Regexp, hostDir, file string) string {
+	return pattern.ReplaceAllStringFunc(text, func(match string) string {
+		parts := pattern.FindStringSubmatch(match)
+		before, openQuote, link, closeQuote := parts[1], parts[2], parts[3], parts[4]
+		return before + openQuote + localLink(hostDir, file, link) + closeQuote
 	})
 }
 
-// localLink returns link as a path relative to the directory of fromFile when
-// it points to a file of host that exists under hostDir, or link unchanged
-// otherwise. Relative links are resolved against the location of fromFile,
-// the same way the crawler resolved them against the page URL.
-func localLink(link, hostDir, host, fromFile string) string {
+// localLink returns the path from file to the saved copy of link. It returns
+// link unchanged when it points to another site or to a file that was not
+// downloaded.
+func localLink(hostDir, file, link string) string {
 	if link == "" || strings.HasPrefix(link, "#") {
 		return link
 	}
-	ref, err := url.Parse(link)
+	parsedLink, err := url.Parse(link)
 	if err != nil {
-		return link
-	}
-	fromRel, err := filepath.Rel(hostDir, fromFile)
-	if err != nil {
-		return link
-	}
-	base := &url.URL{Scheme: "http", Host: host, Path: "/" + filepath.ToSlash(fromRel)}
-	abs := base.ResolveReference(ref)
-	if (abs.Scheme != "http" && abs.Scheme != "https") || abs.Host != host {
 		return link
 	}
 
-	target, err := ResolveLocalPath(hostDir, abs.String())
+	// 1. The full URL of the link, as a browser finds it from the original page.
+	host := filepath.Base(hostDir)
+	fileInSite, err := filepath.Rel(hostDir, file)
 	if err != nil {
 		return link
 	}
-	// Files that were not downloaded (rejected, excluded or failed) keep
-	// their original link, so absolute ones still load online.
-	if _, err := os.Stat(target); err != nil {
+	pageURL := &url.URL{Scheme: "http", Host: host, Path: "/" + filepath.ToSlash(fileInSite)}
+	fullURL := pageURL.ResolveReference(parsedLink)
+	if (fullURL.Scheme != "http" && fullURL.Scheme != "https") || fullURL.Host != host {
 		return link
 	}
-	rel, err := filepath.Rel(filepath.Dir(fromFile), target)
+
+	// 2. Where the crawler saved it. Files that were not downloaded keep their
+	// original link, so absolute ones still load online.
+	savedFile, err := ResolveLocalPath(hostDir, fullURL.String())
 	if err != nil {
 		return link
 	}
-	// Escape the path so names containing ' ', '?', '#' or ':' still point to
-	// the saved file instead of being read as a query, fragment or scheme.
-	relURL := &url.URL{Path: filepath.ToSlash(rel), RawFragment: ref.RawFragment, Fragment: ref.Fragment}
-	return relURL.String()
+	if _, err := os.Stat(savedFile); err != nil {
+		return link
+	}
+
+	// 3. The path from the folder of file to the saved file. url.URL escapes
+	// names with ' ', '?', '#' or ':' so the browser does not misread them.
+	relativePath, err := filepath.Rel(filepath.Dir(file), savedFile)
+	if err != nil {
+		return link
+	}
+	newLink := &url.URL{Path: filepath.ToSlash(relativePath), RawFragment: parsedLink.RawFragment, Fragment: parsedLink.Fragment}
+	return newLink.String()
 }
