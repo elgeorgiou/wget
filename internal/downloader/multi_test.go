@@ -140,3 +140,22 @@ func TestDownloadAllIgnoresFileName(t *testing.T) {
 		t.Errorf("expected same.txt not to exist")
 	}
 }
+
+// Two urls with the same file name must not overwrite each other: like wget,
+// the second one is saved as file.txt.1.
+func TestDownloadAllSameFileName(t *testing.T) {
+	srv := newTestServer(t, 0)
+	dir := t.TempDir()
+	urls := []string{srv.URL + "/a/file.txt", srv.URL + "/b/file.txt"}
+
+	DownloadAll(urls, DownloadConfig{OutputDir: dir})
+
+	first, err := os.ReadFile(filepath.Join(dir, "file.txt"))
+	if err != nil || string(first) != "content of /a/file.txt" {
+		t.Errorf("file.txt: expected content of /a/file.txt, got %q (%v)", first, err)
+	}
+	second, err := os.ReadFile(filepath.Join(dir, "file.txt.1"))
+	if err != nil || string(second) != "content of /b/file.txt" {
+		t.Errorf("file.txt.1: expected content of /b/file.txt, got %q (%v)", second, err)
+	}
+}
