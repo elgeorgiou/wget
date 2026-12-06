@@ -129,7 +129,7 @@ func DownloadFile(cfg DownloadConfig) (savedPath string, err error) {
 	defer file.Close()
 	buffer := make([]byte, 64*1024)
 	var downloaded int64
-
+	lastLen := 0
 	total := resp.ContentLength
 	start := time.Now()
 	var reader io.Reader = resp.Body
@@ -150,7 +150,12 @@ func DownloadFile(cfg DownloadConfig) (savedPath string, err error) {
 			if cfg.Out != nil && !cfg.NoProgress && total > 0 {
 				elapsed := time.Since(start)
 				line := progress.Render(downloaded, total, elapsed)
-				fmt.Fprintf(cfg.Out, "\r%s", line)
+				pad := ""
+				if n := lastLen - len(line); n > 0 {
+					pad = strings.Repeat(" ", n)
+				}
+				fmt.Fprintf(cfg.Out, "\r%s%s", line, pad)
+				lastLen = len(line)
 			}
 		}
 		if err == io.EOF {
