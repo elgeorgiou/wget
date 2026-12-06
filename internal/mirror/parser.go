@@ -35,7 +35,8 @@ func ExtractLinks(path string) ([]string, error) {
 		return nil, err
 	}
 	text := string(content)
-
+	scriptPattern := regexp.MustCompile(`(?is)<script\b.*?</script>`)
+	text = scriptPattern.ReplaceAllString(text, "")
 	// Match href, src, and CSS url() references with or without quotes.
 	attrPattern := regexp.MustCompile(`(?is)<(?:a|link|img)\b[^>]*?\s(?:href|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))`)
 	cssPattern := regexp.MustCompile(`(?i)url\(\s*["']?([^"')\s]+)["']?\s*\)`)
