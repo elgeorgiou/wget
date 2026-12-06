@@ -7,8 +7,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDownloadFileStatus200(t *testing.T) {
@@ -318,5 +320,69 @@ func TestDownloadFileNoProgress(t *testing.T) {
 
 	if !strings.Contains(output.String(), "Downloaded [") {
 		t.Errorf("Expected download summary, got %q", output.String())
+	}
+}
+func TestDownloadFileProgressNoLeftover(t *testing.T) {
+	const chunk = 64 * 1024
+	const chunks = 4
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", strconv.Itoa(chunk*chunks))
+		for i := 0; i < chunks; i++ {
+			w.Write(bytes.Repeat([]byte("a"), chunk))
+			w.(http.Flusher).Flush()
+			time.Sleep(20 * time.Millisecond)
+		}
+	}))
+	defer srv.Close()
+
+	var out bytes.Buffer
+	_, err := DownloadFile(DownloadConfig{
+		URL:       srv.URL + "/file.bin",
+		OutputDir: t.TempDir(),
+		Out:       &out,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	segments := strings.Split(out.String(), "\r")
+	if len(segments) < 2 {
+		t.Fatal("expected progress output")
+	}
+
+	// Simulate a terminal: each \r rewrites from column 0 without erasing.
+	var screen []byte
+	lastLine := ""
+	for _, seg := range segments[1:] {
+		bar := seg
+		if i := strings.Index(seg, "\n"); i >= 0 {
+			bar = seg[:i]
+		}
+		if len(bar) >= len(screen) {
+			screen = []byte(bar)
+		} else {
+			copy(screen, bar)
+		}
+		lastLine = strings.TrimRight(bar, " ")
+	}
+
+	if got := strings.TrimRight(string(screen), " "); got != lastLine {
+		t.Fatalf("leftover characters on screen:\n got %q\nwant %q", got, lastLine)
+	}
+}
+
+func TestDownloadFileNilOut(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte("hello"))
+	}))
+	defer srv.Close()
+
+	_, err := DownloadFile(DownloadConfig{
+		URL:       srv.URL + "/file.txt",
+		OutputDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
 	}
 }
