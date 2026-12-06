@@ -230,3 +230,47 @@ func TestExtractLinksIgnoresScript(t *testing.T) {
 		t.Errorf("expected no links, got %v", links)
 	}
 }
+func TestExtractLinksIgnoresLinksInsideScript(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "page.html")
+	content := `<a href="real.html">real</a>
+<script>
+  var tpl = '<img src="' + e.thumb + '"><a href="' + e.visitUrl + '">';
+</script>
+<img src="pic.png">`
+
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	links, err := ExtractLinks(path)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+
+	want := []string{"real.html", "pic.png"}
+	if len(links) != len(want) {
+		t.Fatalf("expected %v, got %v", want, links)
+	}
+	for i := range want {
+		if links[i] != want[i] {
+			t.Errorf("link %d: expected %q, got %q", i, want[i], links[i])
+		}
+	}
+}
+
+func TestExtractLinksKeepsLinksAfterScript(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "page.html")
+	content := `<script>var x = 1;</script><a href="after.html">after</a>`
+
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	links, err := ExtractLinks(path)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(links) != 1 || links[0] != "after.html" {
+		t.Fatalf("expected [after.html], got %v", links)
+	}
+}
